@@ -1,0 +1,5 @@
+kind: Fixed
+body: Flush the final SSE frame when the server omits the trailing blank line and
+  always release streamed responses on completion, early termination or stream
+  wrapper construction failure
+custom: {}

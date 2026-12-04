@@ -700,10 +700,18 @@ class APIClient:
         self.response_headers = res.headers
         if stream or res.headers["content-type"] == "text/event-stream":
             if stream_cls is None:
+                res.close()
                 raise MissingStreamClassError()
-            stream_response = stream_cls(
-                response=res, cast_to=self._extract_stream_chunk_type(stream_cls)
-            )
+            try:
+                stream_response = stream_cls(
+                    response=res,
+                    cast_to=self._extract_stream_chunk_type(stream_cls),
+                )
+            except Exception:
+                # The caller never receives a wrapper to close, so release the
+                # streamed connection here before propagating the failure.
+                res.close()
+                raise
             return stream_response
 
         if not cast_to:
@@ -1413,10 +1421,18 @@ class AsyncAPIClient:
         self.response_headers = res.headers
         if stream or res.headers["content-type"] == "text/event-stream":
             if stream_cls is None:
+                await res.aclose()
                 raise MissingStreamClassError()
-            stream_response = stream_cls(
-                response=res, cast_to=self._extract_stream_chunk_type(stream_cls)
-            )
+            try:
+                stream_response = stream_cls(
+                    response=res,
+                    cast_to=self._extract_stream_chunk_type(stream_cls),
+                )
+            except Exception:
+                # The caller never receives a wrapper to close, so release the
+                # streamed connection here before propagating the failure.
+                await res.aclose()
+                raise
             return stream_response
 
         if not cast_to:

@@ -72,6 +72,11 @@ class SSEDecoder:
             sse = self.decode(line)
             if sse is not None:
                 yield sse
+        # Some servers omit the final blank line that dispatches the last
+        # event. Feed one ourselves so the buffered tail frame is flushed.
+        sse = self.decode("")
+        if sse is not None:
+            yield sse
 
     async def aiter(
         self, iterator: AsyncIterator[str]
@@ -83,6 +88,11 @@ class SSEDecoder:
             sse = self.decode(line)
             if sse is not None:
                 yield sse
+        # Some servers omit the final blank line that dispatches the last
+        # event. Feed one ourselves so the buffered tail frame is flushed.
+        sse = self.decode("")
+        if sse is not None:
+            yield sse
 
     def decode(self, line: str) -> Union[ServerSentEvent, None]:
         # See: https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation  # noqa: E501
@@ -147,19 +157,33 @@ class Stream(Generic[ResponseT]):
         self._cast_to = cast_to
         self.response = response
         self._decoder = SSEDecoder()
+        self._closed = False
         self._iterator = self.__stream__()
 
     def __next__(self) -> ResponseT:
         return self._iterator.__next__()
 
     def __iter__(self) -> Iterator[ResponseT]:
-        for item in self._iterator:
-            yield item
+        try:
+            for item in self._iterator:
+                yield item
+        finally:
+            # A caller breaking out of the loop must release the response
+            # immediately even while still holding the stream object.
+            self.close()
 
     def _iter_events(self) -> Iterator[ServerSentEvent]:
         yield from self._decoder.iter(self.response.iter_lines())
 
     def __stream__(self) -> Iterator[ResponseT]:
+        try:
+            yield from self._iter_responses()
+        finally:
+            # Release the connection on normal exhaustion, [DONE], error or
+            # when the caller stops iterating early.
+            self.close()
+
+    def _iter_responses(self) -> Iterator[ResponseT]:
         response = self.response
         for sse in self._iter_events():
             if sse.data.startswith("[DONE]"):
@@ -200,7 +224,9 @@ class Stream(Generic[ResponseT]):
         self.close()
 
     def close(self) -> None:
-        self.response.close()
+        if not self._closed:
+            self._closed = True
+            self.response.close()
 
 
 class AsyncStream(Generic[ResponseT]):
@@ -212,20 +238,35 @@ class AsyncStream(Generic[ResponseT]):
         self._cast_to = cast_to
         self.response = response
         self._decoder = SSEDecoder()
+        self._closed = False
         self._iterator = self.__stream__()
 
     async def __anext__(self) -> ResponseT:
         return await self._iterator.__anext__()
 
     async def __aiter__(self) -> AsyncIterator[ResponseT]:
-        async for item in self._iterator:
-            yield item
+        try:
+            async for item in self._iterator:
+                yield item
+        finally:
+            # A caller breaking out of the loop must release the response
+            # immediately even while still holding the stream object.
+            await self.close()
 
     async def _iter_events(self) -> AsyncIterator[ServerSentEvent]:
         async for sse in self._decoder.aiter(self.response.aiter_lines()):
             yield sse
 
     async def __stream__(self) -> AsyncIterator[ResponseT]:
+        try:
+            async for response in self._iter_responses():
+                yield response
+        finally:
+            # Release the connection on normal exhaustion, [DONE], error or
+            # when the caller stops iterating early.
+            await self.close()
+
+    async def _iter_responses(self) -> AsyncIterator[ResponseT]:
         response = self.response
 
         async for sse in self._iter_events():
@@ -267,4 +308,6 @@ class AsyncStream(Generic[ResponseT]):
         await self.close()
 
     async def close(self) -> None:
-        await self.response.aclose()
+        if not self._closed:
+            self._closed = True
+            await self.response.aclose()
